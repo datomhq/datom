@@ -6,13 +6,15 @@ use crate::{scanner::TokenKind, src_span::SrcSpan};
 pub(crate) enum CompileError {
     Scan(ScanError),
     Parse(ParseError),
+    Typecheck(TypecheckError),
 }
 
 impl Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Scan(err) => write!(f, "{}", err),
-            Self::Parse(err) => write!(f, "{}", err),
+            Self::Scan(err) => write!(f, "{err}"),
+            Self::Parse(err) => write!(f, "{err}"),
+            Self::Typecheck(err) => write!(f, "{err}"),
         }
     }
 }
@@ -22,6 +24,7 @@ impl Error for CompileError {
         match self {
             Self::Scan(err) => Some(err),
             Self::Parse(err) => Some(err),
+            Self::Typecheck(err) => Some(err),
         }
     }
 }
@@ -97,6 +100,21 @@ impl Display for ParseError {
 }
 
 impl Error for ParseError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TypecheckError {
+    UndefinedVariable(String),
+}
+
+impl Display for TypecheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UndefinedVariable(name) => write!(f, "undefined variable '{name}'"),
+        }
+    }
+}
+
+impl Error for TypecheckError {}
 
 #[cfg(test)]
 mod tests {

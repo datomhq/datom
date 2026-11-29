@@ -8,14 +8,13 @@ use crate::{
     scanner::{Keyword, Token, TokenKind},
 };
 
-//#[derive(Debug, PartialEq, Eq, Clone)]
-//pub(crate) struct Program {
-//pub statements: Vec<Statement>,
-//}
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub(crate) struct Program {
+    pub statements: Vec<Statement>,
+}
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub(crate) enum Statement {
-    Block(Vec<Statement>),
     Type(TypeStatement),
     Assignment(UntypedAssignment),
     Expr(UntypedExpr),
@@ -85,7 +84,7 @@ pub(crate) fn parse(
     source: &str,
     diagnostics: &Diagnostics,
     tokens: impl Iterator<Item = Result<Token, CompileError>>,
-) -> Result<Statement, CompileError> {
+) -> Result<Program, CompileError> {
     Parser::new(source, diagnostics, tokens).parse()
 }
 
@@ -110,13 +109,13 @@ where
         }
     }
 
-    fn parse(&mut self) -> Result<Statement, CompileError> {
+    fn parse(&mut self) -> Result<Program, CompileError> {
         self.program()
     }
 
     // MARK: - Recursive descent productions
 
-    fn program(&mut self) -> Result<Statement, CompileError> {
+    fn program(&mut self) -> Result<Program, CompileError> {
         let mut statements = Vec::new();
 
         while self.tokens.peek().is_some() {
@@ -128,7 +127,7 @@ where
             statements.push(self.statement()?);
         }
 
-        Ok(Statement::Block(statements))
+        Ok(Program { statements })
     }
 
     fn statement(&mut self) -> Result<Statement, CompileError> {
@@ -595,23 +594,19 @@ mod tests {
 
     // NF: I am not in love with the format for the nodes or how this works, but writing
     // the assertions against a Vec<Node> is **much** nicer than writing a raw expected AST.
-    fn bfs(source: &str, program: &Statement) -> Vec<Node> {
+    fn bfs(source: &str, program: &Program) -> Vec<Node> {
         let mut out = Vec::new();
 
         // seed the queue with all the statements
         let mut queue = VecDeque::new();
-        if let Statement::Block(statements) = program {
-            for stmt in statements.clone() {
-                queue.push_back(stmt);
-            }
+        for stmt in program.statements.clone() {
+            queue.push_back(stmt);
         }
+
         while !queue.is_empty() {
             let item = queue.pop_front().unwrap();
 
             match item {
-                Statement::Block(statements) => {
-                    queue.extend(statements);
-                }
                 Statement::Type(ty) => {
                     out.push(Node {
                         kind: NodeKind::TypeStatement,
@@ -683,7 +678,7 @@ mod tests {
         out
     }
 
-    fn assert_nodes(source: &str, program: &Statement, nodes: &[Node]) {
+    fn assert_nodes(source: &str, program: &Program, nodes: &[Node]) {
         let actual = bfs(source, program);
 
         assert_eq!(actual.len(), nodes.len());

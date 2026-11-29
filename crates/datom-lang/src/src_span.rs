@@ -19,6 +19,14 @@ impl SrcSpan {
         let end = self.location.end.max(other.location.end);
         Self::new(start, end)
     }
+
+    pub fn start(&self) -> usize {
+        self.location.start
+    }
+
+    pub fn end(&self) -> usize {
+        self.location.end
+    }
 }
 
 impl From<Range<usize>> for SrcSpan {
