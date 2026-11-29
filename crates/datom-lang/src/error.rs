@@ -1,6 +1,6 @@
 use std::{error::Error, fmt::Display};
 
-use crate::{scanner::TokenKind, src_span::SrcSpan};
+use crate::{Type, scanner::TokenKind, src_span::SrcSpan};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompileError {
@@ -104,12 +104,20 @@ impl Error for ParseError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TypecheckError {
     UndefinedVariable(String),
+    UndefinedType(String),
+    RecursiveType(Type, Type),
 }
 
 impl Display for TypecheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UndefinedVariable(name) => write!(f, "undefined variable '{name}'"),
+            Self::UndefinedType(name) => write!(f, "undefined type '{name}'"),
+            Self::RecursiveType(variable, ty) => write!(
+                f,
+                "recursive type when unifying {} with {}",
+                variable.name, ty.name
+            ),
         }
     }
 }

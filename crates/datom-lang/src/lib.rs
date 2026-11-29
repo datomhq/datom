@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     fmt::{self, Display, Formatter},
+    sync::Arc,
 };
 
 pub(crate) mod ast;
@@ -59,7 +60,7 @@ impl Display for Collection {
 pub(crate) type Fields = HashMap<String, Type>;
 
 /// A sum type within the datom type system.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Sum {
     /// A single sum type has only a single variant, implicitly named the same as the overall type.
     Single(Fields),
@@ -69,7 +70,7 @@ pub(crate) enum Sum {
     InlineVariadic(Vec<Type>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CollectionDetails {
     kind: Collection,
     generic: Box<Type>,
@@ -82,7 +83,7 @@ impl Display for CollectionDetails {
 }
 
 /// A type within the datom type system.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Type {
     pub name: String,
     pub details: TypeDetails,
@@ -99,19 +100,20 @@ impl Type {
 
     /// A single sum type.
     pub(crate) fn single(name: &str, fields: Fields) -> Self {
-        Self::of(name, Sum::Single(fields))
+        Self::sum(name, Sum::Single(fields))
     }
 
     /// A variadic sum type — several named variants, each with its own fields.
     pub(crate) fn variadic(name: &str, variants: Vec<(String, Fields)>) -> Self {
-        Self::of(name, Sum::Variadic(variants))
+        Self::sum(name, Sum::Variadic(variants))
     }
 
     /// An inline variadic sum type — several variants, each an existing type.
     pub(crate) fn inline_variadic(name: &str, variants: Vec<Type>) -> Self {
-        Self::of(name, Sum::InlineVariadic(variants))
+        Self::sum(name, Sum::InlineVariadic(variants))
     }
 
+    /// A new collection generic over the provided type.
     pub(crate) fn collection(kind: Collection, generic: Type) -> Self {
         let details = CollectionDetails {
             kind,
@@ -124,7 +126,25 @@ impl Type {
         }
     }
 
-    fn of(name: &str, sum: Sum) -> Self {
+    pub(crate) fn function(arg: Arc<Type>, ret: Arc<Type>) -> Self {
+        let details = TypeDetails::Function(arg, ret);
+
+        Self {
+            name: details.to_string(),
+            details,
+        }
+    }
+
+    pub(crate) fn variable(number: usize) -> Self {
+        let details = TypeDetails::Variable(number);
+
+        Self {
+            name: details.to_string(),
+            details,
+        }
+    }
+
+    fn sum(name: &str, sum: Sum) -> Self {
         Self {
             name: name.to_string(),
             details: TypeDetails::Sum(sum),
@@ -139,15 +159,19 @@ impl Display for Type {
             TypeDetails::Primitive(_) => f.write_str(&self.name),
             TypeDetails::Sum(sum) => write!(f, "type {}{sum}", self.name),
             TypeDetails::Collection(collection) => write!(f, "{collection}"),
+            TypeDetails::Function(arg, ret) => write!(f, "{arg} -> {ret}"),
+            TypeDetails::Variable(num) => write!(f, "T{num}"),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TypeDetails {
     Primitive(Primitive),
     Sum(Sum),
     Collection(CollectionDetails),
+    Function(Arc<Type>, Arc<Type>),
+    Variable(usize),
 }
 
 impl Display for TypeDetails {
@@ -158,6 +182,8 @@ impl Display for TypeDetails {
             Self::Primitive(primitive) => write!(f, "{primitive}"),
             Self::Sum(sum) => write!(f, "{sum}"),
             Self::Collection(collection) => write!(f, "{collection}"),
+            Self::Function(arg, ret) => write!(f, "{arg} -> {ret}"),
+            Self::Variable(num) => write!(f, "T{num}"),
         }
     }
 }
