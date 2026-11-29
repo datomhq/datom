@@ -14,7 +14,7 @@ pub(crate) type TypedExprStmt = ExprStmt<TypedExpr>;
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub(crate) struct Assignment<ExprT> {
     location: SrcSpan,
-    variable: String,
+    pub variable: String,
     pub value: ExprT,
 }
 
@@ -34,4 +34,3 @@ impl<ExprT> Assignment<ExprT> {
         self.location.lexeme(source)
     }
 }
-
