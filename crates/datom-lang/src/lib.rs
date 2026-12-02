@@ -10,6 +10,7 @@ pub(crate) mod ast;
 pub(crate) mod diagnostics;
 pub(crate) mod error;
 pub(crate) mod parser;
+pub(crate) mod problem;
 pub(crate) mod scanner;
 pub(crate) mod src_span;
 pub(crate) mod typechecker;

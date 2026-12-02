@@ -27,6 +27,10 @@ impl SrcSpan {
     pub fn end(&self) -> usize {
         self.location.end
     }
+
+    pub fn range(&self) -> Range<usize> {
+        self.location
+    }
 }
 
 impl From<Range<usize>> for SrcSpan {
