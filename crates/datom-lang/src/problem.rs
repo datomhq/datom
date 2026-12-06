@@ -1,19 +1,20 @@
 use std::fmt::Display;
 
-use codespan_reporting::diagnostic::Diagnostic;
+use codespan_reporting::diagnostic::Diagnostic as CodeSpanDiagnostic;
 use codespan_reporting::diagnostic::Label as CodeSpanLabel;
 
 use crate::{scanner::TokenKind, src_span::SrcSpan};
 
-pub enum ProblemKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProblemKind {
     UnexpectedCharacter,
     UnterminatedString,
-    ExpectedToken { expected: Vec<TokenKind> },
+    ExpectedToken,
     UnexpectedToken,
 }
 
 impl ProblemKind {
-    pub fn code(&self) -> &'static str {
+    fn code(&self) -> &'static str {
         match self {
             // syntax-level issues 0000-0999
             Self::UnexpectedCharacter => "D0000",
@@ -24,46 +25,46 @@ impl ProblemKind {
         }
     }
 
-    pub fn message(&self) -> &'static str {
+    fn message(&self) -> &'static str {
         match self {
             ProblemKind::UnexpectedCharacter => "unexpected character",
             ProblemKind::UnterminatedString => "unterminated string",
-            ProblemKind::ExpectedToken { .. } => "expected token was not found",
+            ProblemKind::ExpectedToken => "expected token was not found",
             ProblemKind::UnexpectedToken => "unexpected token",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LabelLevel {
+enum MarkerLevel {
     Primary,
     Secondary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Label {
+struct Marker {
     location: SrcSpan,
-    level: LabelLevel,
+    level: MarkerLevel,
     message: Option<String>,
 }
 
-impl Label {
-    pub fn primary(location: SrcSpan) -> Self {
-        Self::new(location, LabelLevel::Primary)
+impl Marker {
+    fn primary(location: SrcSpan) -> Self {
+        Self::new(location, MarkerLevel::Primary)
     }
 
-    pub fn secondary(location: SrcSpan) -> Self {
-        Self::new(location, LabelLevel::Secondary)
+    fn secondary(location: SrcSpan) -> Self {
+        Self::new(location, MarkerLevel::Secondary)
     }
 
-    pub fn with_message(self, message: impl Into<String>) -> Self {
+    fn with_message(self, message: impl Into<String>) -> Self {
         Self {
             message: Some(message.into()),
             ..self
         }
     }
 
-    fn new(location: SrcSpan, level: LabelLevel) -> Self {
+    fn new(location: SrcSpan, level: MarkerLevel) -> Self {
         Self {
             location,
             level,
@@ -72,63 +73,95 @@ impl Label {
     }
 }
 
-pub enum ProblemSeverity {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProblemSeverity {
     Error,
     Warn,
     Info,
 }
 
-pub struct Problem {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Problem {
     kind: ProblemKind,
     severity: ProblemSeverity,
-    labels: Vec<Label>,
+    markers: Vec<Marker>,
 }
 
 impl Problem {
-    pub fn unexpected_character(location: SrcSpan) -> Self {
-        let label = Label::primary(location).with_message("I didn't expect to see this character");
+    pub(crate) fn unexpected_character(location: SrcSpan) -> Self {
+        let marker =
+            Marker::primary(location).with_message("I didn't expect to see this character");
 
         Self {
             kind: ProblemKind::UnexpectedCharacter,
             severity: ProblemSeverity::Error,
-            labels: vec![label],
+            markers: vec![marker],
         }
     }
 
-    pub fn unterminated_string(string_start: SrcSpan, string_end: SrcSpan) -> Self {
-        let start_label =
-            Label::secondary(string_start).with_message("For the string starting here");
+    pub(crate) fn unterminated_string(string_start: SrcSpan, string_end: SrcSpan) -> Self {
+        let start_marker =
+            Marker::secondary(string_start).with_message("For the string starting here");
 
-        let end_label = Label::primary(string_end)
+        let end_marker = Marker::primary(string_end)
             .with_message("I reached the end of the file here looking for the end of the string");
 
         Self {
             kind: ProblemKind::UnterminatedString,
             severity: ProblemSeverity::Error,
-            labels: vec![start_label, end_label],
+            markers: vec![start_marker, end_marker],
         }
     }
 
-    pub fn label_primary(mut self, location: SrcSpan, message: impl Into<String>) -> Self {
-        let label = Label::primary(location).with_message(message.into());
-        self.labels.push(label);
-        self
+    pub(crate) fn expected_token(location: SrcSpan, kind: TokenKind) -> Self {
+        let marker = Marker::primary(location)
+            .with_message(format!("I expected to find a {kind} token here"));
+
+        Self {
+            kind: ProblemKind::ExpectedToken,
+            severity: ProblemSeverity::Error,
+            markers: vec![marker],
+        }
     }
 
-    pub fn label_secondary(mut self, location: SrcSpan, message: impl Into<String>) -> Self {
-        let label = Label::secondary(location).with_message(message.into());
-        self.labels.push(label);
-        self
+    pub(crate) fn unexpected_token(location: SrcSpan, kind: TokenKind) -> Self {
+        let marker = Marker::primary(location)
+            .with_message(format!("I didn't expect to find a {kind} token here"));
+
+        Self {
+            kind: ProblemKind::UnexpectedToken,
+            severity: ProblemSeverity::Error,
+            markers: vec![marker],
+        }
+    }
+}
+
+pub(crate) type Result<T> = std::result::Result<T, Vec<Problem>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Problems(Vec<Problem>);
+
+impl Problems {
+    pub(crate) fn add(&mut self, problem: Problem) {
+        self.0.push(problem);
+    }
+
+    pub(crate) fn result<T>(self, ok: T) -> Result<T> {
+        if self.0.is_empty() {
+            Ok(ok)
+        } else {
+            Err(self.0)
+        }
     }
 }
 
 type FileId = ();
 
-impl From<Label> for CodeSpanLabel<FileId> {
-    fn from(value: Label) -> Self {
+impl From<Marker> for CodeSpanLabel<FileId> {
+    fn from(value: Marker) -> Self {
         let label = match value.level {
-            LabelLevel::Primary => CodeSpanLabel::primary((), value.location.range()),
-            LabelLevel::Secondary => CodeSpanLabel::secondary((), value.location.range()),
+            MarkerLevel::Primary => CodeSpanLabel::primary((), value.location.range()),
+            MarkerLevel::Secondary => CodeSpanLabel::secondary((), value.location.range()),
         };
 
         if let Some(message) = &value.message {
@@ -139,15 +172,15 @@ impl From<Label> for CodeSpanLabel<FileId> {
     }
 }
 
-impl From<&Problem> for Diagnostic<FileId> {
-    fn from(value: &Problem) -> Self {
+impl From<Problem> for CodeSpanDiagnostic<FileId> {
+    fn from(value: Problem) -> Self {
         let diagnostic = match value.severity {
-            ProblemSeverity::Error => Diagnostic::error(),
-            ProblemSeverity::Warn => Diagnostic::warning(),
-            ProblemSeverity::Info => Diagnostic::note(),
+            ProblemSeverity::Error => CodeSpanDiagnostic::error(),
+            ProblemSeverity::Warn => CodeSpanDiagnostic::warning(),
+            ProblemSeverity::Info => CodeSpanDiagnostic::note(),
         };
 
-        let labels = value.labels.clone().into_iter().map(Label::into).collect();
+        let labels = value.markers.into_iter().map(Marker::into).collect();
 
         diagnostic
             .with_code(value.kind.code())
@@ -158,10 +191,12 @@ impl From<&Problem> for Diagnostic<FileId> {
 
 impl Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use codespan_reporting::files::SimpleFile;
-        use codespan_reporting::term::{Config, emit_into_string};
+        use codespan_reporting::{
+            files::SimpleFile,
+            term::{Config, emit_into_string},
+        };
 
-        let diagnostic: Diagnostic<FileId> = self.to_owned().into();
+        let diagnostic: CodeSpanDiagnostic<FileId> = self.to_owned().into();
         let files = SimpleFile::new("test.datom", "");
 
         let display = emit_into_string(&Config::default(), &files, &diagnostic)
@@ -177,7 +212,7 @@ mod tests {
 
     #[test]
     fn formats_a_problem() {
-        let location = SrcSpan::new(0, 1);
+        let location = SrcSpan::new(10, 1);
         let problem = Problem::unexpected_character(location);
         eprintln!("{problem}");
         panic!("testing");
