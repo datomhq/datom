@@ -1,11 +1,6 @@
 use std::{fmt::Display, iter::Peekable, str::Chars};
 
-use crate::{
-    Collection, Primitive,
-    diagnostics::Diagnostics,
-    error::{CompileError, ScanError},
-    src_span::SrcSpan,
-};
+use crate::{Collection, Primitive, problem::Problem, src_span::SrcSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenKind {
@@ -106,11 +101,8 @@ impl Token {
     }
 }
 
-pub(crate) fn scan(
-    source: &str,
-    diagnostics: &Diagnostics,
-) -> impl Iterator<Item = Result<Token, CompileError>> {
-    Scanner::new(source, diagnostics)
+pub(crate) fn scan(source: &str) -> impl Iterator<Item = Result<Token, Problem>> {
+    Scanner::new(source)
 }
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
@@ -126,20 +118,18 @@ enum ScannerState {
     Failed,
 }
 
-struct Scanner<'s, 'd> {
+struct Scanner<'s> {
     source: &'s str,
     chars: Peekable<Chars<'s>>,
-    diag: &'d Diagnostics,
     offset: usize,
     state: ScannerState,
 }
 
-impl<'s, 'd> Scanner<'s, 'd> {
-    fn new(source: &'s str, diagnostics: &'d Diagnostics) -> Self {
+impl<'s> Scanner<'s> {
+    fn new(source: &'s str) -> Self {
         Self {
             source,
             chars: source.chars().peekable(),
-            diag: diagnostics,
             offset: 0,
             state: ScannerState::default(),
         }
@@ -190,18 +180,16 @@ impl<'s, 'd> Scanner<'s, 'd> {
         Token::new(kind, start, end)
     }
 
-    fn string(&mut self) -> Result<Token, CompileError> {
+    fn string(&mut self) -> Result<Token, Problem> {
         let start = self.offset;
 
         self.advance_while(|c| c != '"');
 
         match self.chars.next() {
-            None => {
-                self.diag
-                    .error("Unterminated string literal", start, self.offset + 1);
-
-                Err(ScanError::UnterminatedString.into())
-            }
+            None => Err(Problem::unterminated_string(
+                start.into(),
+                self.offset.into(),
+            )),
             Some(_) => {
                 // update the offset to match the call to next
                 self.offset += 1;
@@ -223,8 +211,8 @@ impl<'s, 'd> Scanner<'s, 'd> {
     }
 }
 
-impl<'s, 'd> Iterator for Scanner<'s, 'd> {
-    type Item = Result<Token, CompileError>;
+impl<'s> Iterator for Scanner<'s> {
+    type Item = Result<Token, Problem>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.state {
@@ -256,14 +244,8 @@ impl<'s, 'd> Iterator for Scanner<'s, 'd> {
                         _ if char.is_alphabetic() => self.ident_or_keyword(),
                         _ if char.is_whitespace() => continue,
                         _ => {
-                            self.diag.error(
-                                format!("Unexpected character '{}'", char),
-                                self.offset,
-                                self.offset + 1,
-                            );
-
                             self.state = ScannerState::Failed;
-                            return Some(Err(ScanError::UnexpectedChar.into()));
+                            return Some(Err(Problem::unexpected_character(self.offset.into())));
                         }
                     };
 
@@ -283,10 +265,10 @@ mod tests {
 
     fn assert_tokens(
         source: &str,
-        iter: impl Iterator<Item = Result<Token, CompileError>>,
+        iter: impl Iterator<Item = Result<Token, Problem>>,
         expected: &[(TokenKind, &'static str)],
     ) {
-        let actual_tokens = iter.collect::<Vec<Result<Token, CompileError>>>();
+        let actual_tokens = iter.collect::<Vec<Result<Token, Problem>>>();
         assert_eq!(actual_tokens.len(), expected.len());
 
         for (actual, expected) in actual_tokens.into_iter().zip(expected.iter()) {
@@ -299,9 +281,9 @@ mod tests {
 
     // This is just for debugging test failures
     #[allow(dead_code)]
-    fn inspect_tokens(source: &str, iter: impl Iterator<Item = Result<Token, CompileError>>) {
+    fn inspect_tokens(source: &str, iter: impl Iterator<Item = Result<Token, Problem>>) {
         // eagerly collect items to separate debug logging inside the scanner
-        let tokens = iter.collect::<Vec<Result<Token, CompileError>>>();
+        let tokens = iter.collect::<Vec<Result<Token, Problem>>>();
 
         for token in tokens {
             match token {
@@ -316,16 +298,14 @@ mod tests {
     #[test]
     fn empty_source() {
         let source = "";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(source, iter, &[(TokenKind::Eof, "")])
     }
 
     #[test]
     fn punctuation() {
         let source = "(){}:!-+*/,|=;<>";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -354,8 +334,7 @@ mod tests {
     #[test]
     fn keywords() {
         let source = "type true false string number bool datetime list map set let";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -400,8 +379,7 @@ mod tests {
     #[test]
     fn nested_generics_close_with_separate_angles() {
         let source = "list<list<number>>";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -430,8 +408,7 @@ mod tests {
     #[test]
     fn identifiers_end_at_punctuation() {
         let source = "type Person{name:string}";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -457,8 +434,7 @@ mod tests {
             id: number,
             name: string,
         )"#;
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -489,8 +465,7 @@ mod tests {
     #[test]
     fn identifier_character_classes() {
         let source = "lowercase UpperCase snake_case numb3rs Ev3ry_Thing x happy_trails_";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -514,8 +489,7 @@ mod tests {
     #[test]
     fn unexpected_char_emits_diagnostic_and_fails() {
         let source = "type Pers#n{}";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
 
         // consume the entire iter to force scanning
         let tokens = iter.collect::<Vec<_>>();
@@ -523,26 +497,16 @@ mod tests {
         // assert the iter yielded an Err variant for the unexpected char
         assert!(tokens[2].is_err());
 
-        // make sure the error was tracked
-        assert!(!diagnostics.is_ok());
+        let actual = tokens[2].clone().unwrap_err();
+        let expected = Problem::unexpected_character(SrcSpan::new(9, 10));
 
-        let rendered = diagnostics.render(source);
-
-        // has the correct line:col coordinate
-        assert!(rendered.contains("[1:9]"));
-
-        // indicates it's an error severity
-        assert!(rendered.contains("error"));
-
-        // calls out the problematic character
-        assert!(rendered.contains("'#'"));
+        assert_eq!(actual, expected);
     }
 
     #[test]
     fn trailing_whitespace_reaches_eof() {
         let source = "bool ";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
         assert_tokens(
             source,
             iter,
@@ -559,8 +523,7 @@ mod tests {
     #[test]
     fn basic_string_literal() {
         let source = r#""hello""#;
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
 
         assert_tokens(
             source,
@@ -572,28 +535,21 @@ mod tests {
     #[test]
     fn unterminated_string() {
         let source = r#""hello"#;
-        let diagnostics = Diagnostics::new();
-        let mut iter = scan(source, &diagnostics);
+        let mut iter = scan(source);
 
         let result = iter.next();
+        assert!(result.as_ref().is_some_and(|r| r.is_err()));
 
-        assert!(matches!(
-            result,
-            Some(Err(CompileError::Scan(ScanError::UnterminatedString)))
-        ));
-        assert!(!diagnostics.is_ok());
-        assert!(
-            diagnostics
-                .render(source)
-                .contains("Unterminated string literal"),
-        );
+        let actual = result.unwrap().unwrap_err();
+        let expected = Problem::unterminated_string(SrcSpan::new(0, 1), SrcSpan::new(5, 6));
+
+        assert_eq!(actual, expected);
     }
 
     #[test]
     fn basic_number_literal() {
         let source = "42";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
 
         assert_tokens(
             source,
@@ -605,8 +561,7 @@ mod tests {
     #[test]
     fn floating_point_number_literal() {
         let source = "12.34";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
 
         assert_tokens(
             source,
@@ -618,8 +573,7 @@ mod tests {
     #[test]
     fn number_separators() {
         let source = "1_000.23";
-        let diagnostics = Diagnostics::new();
-        let iter = scan(source, &diagnostics);
+        let iter = scan(source);
 
         assert_tokens(
             source,

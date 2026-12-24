@@ -3,9 +3,8 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     Primitive, Type, TypeDetails,
     ast::{BinOp, UntypedExpr},
-    diagnostics::Diagnostics,
-    error::{CompileError, TypecheckError},
     parser::{Program, Statement, TypeConstructor, TypeStatement},
+    problem::Problem,
     src_span::SrcSpan,
 };
 
@@ -58,11 +57,7 @@ impl Types {
     }
 }
 
-pub(crate) fn typecheck(
-    source: &str,
-    diagnostics: &Diagnostics,
-    program: Program,
-) -> Result<TypedProgram, CompileError> {
+pub(crate) fn typecheck(source: &str, program: Program) -> Result<TypedProgram, Problem> {
     let mut types = Types::new();
 
     let mut env = HashMap::new();
@@ -78,7 +73,7 @@ pub(crate) fn typecheck(
                 }
             },
             Statement::Assignment(assignment) => {
-                let ty = infer(source, diagnostics, &mut types, &env, assignment.value)?;
+                let ty = infer(source, &mut types, &env, assignment.value)?;
                 env.insert(assignment.variable.clone(), ty);
             }
             _ => todo!(),
@@ -93,11 +88,10 @@ pub(crate) fn typecheck(
 
 fn infer(
     source: &str,
-    diagnostics: &Diagnostics,
     types: &mut Types,
     env: &HashMap<String, Type>,
     expr: UntypedExpr,
-) -> Result<Type, CompileError> {
+) -> Result<Type, Problem> {
     match expr {
         UntypedExpr::Number { .. } => Ok(Type::primitive(Primitive::Number)),
         UntypedExpr::String { .. } => Ok(Type::primitive(Primitive::String)),
@@ -118,8 +112,8 @@ fn infer(
                 BinOp::Divide => todo!(),
             };
 
-            let left_type = infer(source, diagnostics, types, env, *left)?;
-            let right_type = infer(source, diagnostics, types, env, *right)?;
+            let left_type = infer(source, types, env, *left)?;
+            let right_type = infer(source, types, env, *right)?;
             let result_type = types.type_variable();
 
             let projected = Type::function(
@@ -127,7 +121,7 @@ fn infer(
                 Arc::new(Type::function(Arc::new(right_type), Arc::new(result_type))),
             );
 
-            let substitutions = unify(diagnostics, location, projected, operator_type)?;
+            let substitutions = unify(location, projected, operator_type)?;
             Ok(todo!())
         }
         UntypedExpr::UnaryOp {
@@ -140,16 +134,7 @@ fn infer(
             match env.get(&name.to_string()) {
                 // TODO: avoid a clone here, maybe with an Arc<Type>
                 Some(ty) => Ok(ty.clone()),
-                None => {
-                    diagnostics.error(
-                        format!("undefined variable '{name}'"),
-                        location.start(),
-                        location.end(),
-                    );
-                    Err(CompileError::Typecheck(TypecheckError::UndefinedVariable(
-                        name.to_string(),
-                    )))
-                }
+                None => Err(Problem::undefined_variable(location)),
             }
         }
     }
@@ -157,17 +142,11 @@ fn infer(
 
 type Substitutions = HashMap<String, Type>;
 
-fn unify(
-    diagnostics: &Diagnostics,
-    location: SrcSpan,
-    a: Type,
-    b: Type,
-) -> Result<Substitutions, CompileError> {
+fn unify(location: SrcSpan, a: Type, b: Type) -> Result<Substitutions, Problem> {
     match (&a.details, &b.details) {
         (TypeDetails::Variable(_), _) => {
             if occurs(&a, &b) {
-                diagnostics.error(format!("recursive type"), location.start(), location.end());
-                Err(CompileError::Typecheck(TypecheckError::RecursiveType(a, b)))
+                Err(Problem::recursive_type(location))
             } else {
                 let mut substitutions = Substitutions::new();
                 substitutions.insert(a.name, b);
@@ -191,9 +170,8 @@ mod tests {
     #[test]
     fn basic_assignment() {
         let source = "let x = 1;";
-        let diagnostics = Diagnostics::new();
-        let program = parse(source, &diagnostics, scan(source, &diagnostics)).unwrap();
-        let typed = typecheck(source, &diagnostics, program);
+        let program = parse(source, scan(source)).unwrap();
+        let typed = typecheck(source, program);
         eprintln!("result: {typed:?}");
         panic!("fake failure");
     }
@@ -201,9 +179,8 @@ mod tests {
     #[test]
     fn assignment_to_variable() {
         let source = "let x = 1; let y = x;";
-        let diagnostics = Diagnostics::new();
-        let program = parse(source, &diagnostics, scan(source, &diagnostics)).unwrap();
-        let typed = typecheck(source, &diagnostics, program);
+        let program = parse(source, scan(source)).unwrap();
+        let typed = typecheck(source, program);
         eprintln!("result: {typed:?}");
         panic!("fake failure");
     }

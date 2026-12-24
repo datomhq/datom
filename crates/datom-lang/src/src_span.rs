@@ -46,3 +46,14 @@ impl From<std::ops::Range<usize>> for SrcSpan {
         }
     }
 }
+
+impl From<usize> for SrcSpan {
+    fn from(value: usize) -> Self {
+        Self {
+            location: Range {
+                start: value,
+                end: value + 1,
+            },
+        }
+    }
+}

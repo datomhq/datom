@@ -3,8 +3,7 @@ use std::iter::Peekable;
 use crate::{
     Collection, Primitive,
     ast::{BinOp, NumberLiteral, UnaryOp, UntypedAssignment, UntypedExpr},
-    diagnostics::Diagnostics,
-    error::{CompileError, ParseError},
+    problem::{self, Problem, Problems},
     scanner::{Keyword, Token, TokenKind},
 };
 
@@ -82,57 +81,83 @@ const PRIMARY_KINDS: &[TokenKind] = &[
 
 pub(crate) fn parse(
     source: &str,
-    diagnostics: &Diagnostics,
-    tokens: impl Iterator<Item = Result<Token, CompileError>>,
-) -> Result<Program, CompileError> {
-    Parser::new(source, diagnostics, tokens).parse()
+    tokens: impl Iterator<Item = Result<Token, Problem>>,
+) -> problem::Result<Program> {
+    Parser::new(source, tokens).parse()
 }
 
-struct Parser<'s, 'd, T>
+struct Parser<'s, T>
 where
-    T: Iterator<Item = Result<Token, CompileError>>,
+    T: Iterator<Item = Result<Token, Problem>>,
 {
     source: &'s str,
     tokens: Peekable<T>,
-    diag: &'d Diagnostics,
+    problems: Problems,
 }
 
-impl<'s, 'd, T> Parser<'s, 'd, T>
+impl<'s, T> Parser<'s, T>
 where
-    T: Iterator<Item = Result<Token, CompileError>>,
+    T: Iterator<Item = Result<Token, Problem>>,
 {
-    fn new(source: &'s str, diagnostics: &'d Diagnostics, tokens: T) -> Self {
+    fn new(source: &'s str, tokens: T) -> Self {
         Self {
             source,
             tokens: tokens.peekable(),
-            diag: diagnostics,
+            problems: Problems::default(),
         }
     }
 
-    fn parse(&mut self) -> Result<Program, CompileError> {
-        self.program()
+    fn parse(mut self) -> problem::Result<Program> {
+        let program = self.program();
+        self.problems.result(program)
     }
 
     // MARK: - Recursive descent productions
 
-    fn program(&mut self) -> Result<Program, CompileError> {
+    fn program(&mut self) -> Program {
         let mut statements = Vec::new();
 
         while self.tokens.peek().is_some() {
             if self.is_next(&[TokenKind::Eof]) {
-                self.advance_unchecked()?;
+                self.advance_unchecked().expect("EOF should be advanced");
                 break;
             }
 
-            statements.push(self.statement()?);
+            match self.statement() {
+                Ok(stmt) => statements.push(stmt),
+                Err(problem) => {
+                    self.problems.add(problem);
+
+                    // discard tokens until we hit Eof or Semicolon
+                    while self.tokens.peek().is_some() {
+                        if self.is_next(&[TokenKind::Eof]) {
+                            break;
+                        } else {
+                            match self.advance_unchecked() {
+                                Ok(token) => {
+                                    if token.kind == TokenKind::Semicolon {
+                                        break;
+                                    }
+                                }
+                                Err(problem) => {
+                                    self.problems.add(problem);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        Ok(Program { statements })
+        Program { statements }
     }
 
-    fn statement(&mut self) -> Result<Statement, CompileError> {
+    fn statement(&mut self) -> Result<Statement, Problem> {
         if self.is_next(&[TokenKind::Keyword(Keyword::Type)]) {
-            self.advance_unchecked()?;
+            self.advance_unchecked()
+                .expect("type keyword should be advanced");
+
             let stmt = self.type_statement()?;
             Ok(Statement::Type(stmt))
         } else if self.is_next(&[TokenKind::Keyword(Keyword::Let)]) {
@@ -145,7 +170,7 @@ where
         }
     }
 
-    fn type_statement(&mut self) -> Result<TypeStatement, CompileError> {
+    fn type_statement(&mut self) -> Result<TypeStatement, Problem> {
         let ident = self.expect(TokenKind::Identifier)?;
 
         if self.is_next(&[TokenKind::LeftParen]) {
@@ -163,7 +188,7 @@ where
             let mut constructors = vec![self.type_constructor()?];
 
             while self.is_next(&[TokenKind::Comma]) {
-                let _comma = self.advance_unchecked();
+                let _comma = self.advance_unchecked()?;
 
                 if self.is_next(&[TokenKind::Identifier]) {
                     constructors.push(self.type_constructor()?);
@@ -180,7 +205,7 @@ where
             let mut tys = vec![self.type_name()?];
 
             while self.is_next(&[TokenKind::Bar]) {
-                let _bar = self.advance_unchecked();
+                let _bar = self.advance_unchecked()?;
                 tys.push(self.type_name()?);
             }
 
@@ -189,20 +214,20 @@ where
         } else {
             let actual = match self.tokens.next() {
                 Some(token) => match token {
-                    Ok(token) => Some(token.kind),
+                    Ok(token) => Some(token.location),
                     Err(_) => None,
                 },
                 None => None,
             };
 
-            Err(
-                ParseError::Expected(vec![TokenKind::LeftParen, TokenKind::LeftCurly], actual)
-                    .into(),
-            )
+            Err(Problem::expected_token(
+                actual.unwrap_or(self.source.len().into()),
+                &[TokenKind::LeftParen],
+            ))
         }
     }
 
-    fn type_name(&mut self) -> Result<TypeName, CompileError> {
+    fn type_name(&mut self) -> Result<TypeName, Problem> {
         let type_name = self.expect_any(TYPE_NAME_KINDS)?;
 
         if matches!(type_name.kind, TokenKind::Keyword(Keyword::Collection(_))) {
@@ -217,7 +242,7 @@ where
         }
     }
 
-    fn generic(&mut self) -> Result<Generic, CompileError> {
+    fn generic(&mut self) -> Result<Generic, Problem> {
         let _left_angle = self.expect(TokenKind::LeftAngle)?;
         let type_name = self.type_name()?;
         let _right_angle = self.expect(TokenKind::RightAngle)?;
@@ -225,7 +250,7 @@ where
         Ok(type_name)
     }
 
-    fn type_constructor(&mut self) -> Result<TypeConstructor, CompileError> {
+    fn type_constructor(&mut self) -> Result<TypeConstructor, Problem> {
         let ident = self.expect(TokenKind::Identifier)?;
         let _left_paren = self.expect(TokenKind::LeftParen)?;
         let fields = self.type_fields()?;
@@ -237,7 +262,7 @@ where
         })
     }
 
-    fn type_fields(&mut self) -> Result<TypeFields, CompileError> {
+    fn type_fields(&mut self) -> Result<TypeFields, Problem> {
         let mut fields = vec![self.type_field()?];
 
         while self.is_next(&[TokenKind::Comma]) {
@@ -253,7 +278,7 @@ where
         Ok(fields)
     }
 
-    fn type_field(&mut self) -> Result<TypeField, CompileError> {
+    fn type_field(&mut self) -> Result<TypeField, Problem> {
         let name = self.expect(TokenKind::Identifier)?;
         let _colon = self.expect(TokenKind::Colon)?;
         let ty = self.type_name()?;
@@ -261,7 +286,7 @@ where
         Ok(TypeField { name, ty })
     }
 
-    fn assignment_statement(&mut self) -> Result<UntypedAssignment, CompileError> {
+    fn assignment_statement(&mut self) -> Result<UntypedAssignment, Problem> {
         // the caller has already checked the let keyword comes next
         let let_keyword = self.advance_unchecked()?;
         let ident = self.expect(TokenKind::Identifier)?;
@@ -276,11 +301,11 @@ where
         ))
     }
 
-    fn expr(&mut self) -> Result<UntypedExpr, CompileError> {
+    fn expr(&mut self) -> Result<UntypedExpr, Problem> {
         self.term()
     }
 
-    fn term(&mut self) -> Result<UntypedExpr, CompileError> {
+    fn term(&mut self) -> Result<UntypedExpr, Problem> {
         let mut expr = self.factor()?;
 
         while self.is_next(&[TokenKind::Minus, TokenKind::Plus]) {
@@ -306,7 +331,7 @@ where
         Ok(expr)
     }
 
-    fn factor(&mut self) -> Result<UntypedExpr, CompileError> {
+    fn factor(&mut self) -> Result<UntypedExpr, Problem> {
         let mut expr = self.unary()?;
 
         while self.is_next(&[TokenKind::Star, TokenKind::Slash]) {
@@ -332,7 +357,7 @@ where
         Ok(expr)
     }
 
-    fn unary(&mut self) -> Result<UntypedExpr, CompileError> {
+    fn unary(&mut self) -> Result<UntypedExpr, Problem> {
         if self.is_next(&[TokenKind::Bang, TokenKind::Minus]) {
             let operator_token = self.advance_unchecked()?;
             let right = self.unary()?;
@@ -355,7 +380,7 @@ where
         self.primary()
     }
 
-    fn primary(&mut self) -> Result<UntypedExpr, CompileError> {
+    fn primary(&mut self) -> Result<UntypedExpr, Problem> {
         let token = self.expect_any(PRIMARY_KINDS)?;
 
         let expr = match token.kind {
@@ -363,7 +388,7 @@ where
                 let value = if let Some(value) = NumberLiteral::parse(token.lexeme(self.source)) {
                     value
                 } else {
-                    return Err(ParseError::InvalidNumber(token.location).into());
+                    return Err(Problem::invalid_number(token.location));
                 };
 
                 UntypedExpr::Number {
@@ -382,7 +407,7 @@ where
             TokenKind::Identifier => UntypedExpr::Variable {
                 location: token.location,
             },
-            _ => return Err(ParseError::Unexpected(Some(token.kind)).into()),
+            _ => return Err(Problem::unexpected_token(token.location, token.kind)),
         };
 
         Ok(expr)
@@ -404,12 +429,12 @@ where
 
     /// Advance the iterator, unwrapping the Option and returning the contained Result.
     /// Should only be called after peeking, such as with `is_next`.
-    fn advance_unchecked(&mut self) -> Result<Token, CompileError> {
+    fn advance_unchecked(&mut self) -> Result<Token, Problem> {
         self.tokens.next().unwrap()
     }
 
     /// Advance the iterator only if the peeked token matches the specified kind.
-    fn advance_if(&mut self, kind: TokenKind) -> Result<Option<Token>, CompileError> {
+    fn advance_if(&mut self, kind: TokenKind) -> Result<Option<Token>, Problem> {
         if self.is_next(&[kind]) {
             Ok(Some(self.advance_unchecked()?))
         } else {
@@ -419,21 +444,21 @@ where
 
     /// Advance the iterator and confirm the received token is of the expected kind. Returns
     /// a ParseError if the token is not the right kind.
-    fn expect(&mut self, kind: TokenKind) -> Result<Token, CompileError> {
+    fn expect(&mut self, kind: TokenKind) -> Result<Token, Problem> {
         if let Some(next_token) = self.tokens.next() {
             let next_token = next_token?;
 
             if next_token.kind == kind {
                 Ok(next_token)
             } else {
-                Err(ParseError::Expected(vec![kind], Some(next_token.kind)).into())
+                Err(Problem::expected_token(next_token.location, &[kind]))
             }
         } else {
-            Err(ParseError::Expected(vec![kind], Some(TokenKind::Eof)).into())
+            Err(Problem::expected_token(self.source.len().into(), &[kind]))
         }
     }
 
-    fn expect_any(&mut self, kinds: &[TokenKind]) -> Result<Token, CompileError> {
+    fn expect_any(&mut self, kinds: &[TokenKind]) -> Result<Token, Problem> {
         if let Some(next_token) = self.tokens.next() {
             let next_token = next_token?;
 
@@ -443,9 +468,9 @@ where
                 }
             }
 
-            Err(ParseError::Expected(Vec::from(kinds), Some(next_token.kind)).into())
+            Err(Problem::expected_token(next_token.location, kinds))
         } else {
-            Err(ParseError::Expected(Vec::from(kinds), Some(TokenKind::Eof)).into())
+            Err(Problem::expected_token(self.source.len().into(), kinds))
         }
     }
 }
@@ -692,9 +717,8 @@ mod tests {
     fn single_type() {
         let source = "type Person(id: number)";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
         assert_nodes(
@@ -721,9 +745,8 @@ mod tests {
     fn single_type_trailing_field_comma() {
         let source = "type Person(id: number,)";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
         assert_nodes(
@@ -750,9 +773,8 @@ mod tests {
     fn variadic_type() {
         let source = "type Person { Student(id: number, major: string), Professor(id: number), }";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
         assert_nodes(
@@ -795,9 +817,8 @@ mod tests {
     fn a_field_names_the_type_it_references() {
         let source = "type Person(home: Address, id: number)";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
         assert_nodes(
@@ -828,12 +849,10 @@ mod tests {
     fn inline_variadic_type() {
         let source = "type Id = string | number;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -862,12 +881,10 @@ mod tests {
     fn collections() {
         let source = "type X = list<number> | map<string> | set<datetime>;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -900,12 +917,10 @@ mod tests {
     fn nested_collections() {
         let source = "type Grid(cells: list<list<number>>, tags: list<set<string>>)";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -934,12 +949,10 @@ mod tests {
     fn number_expression() {
         let source = "1_000.23;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -960,12 +973,10 @@ mod tests {
     fn string_expression() {
         let source = r#""hello";"#;
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -986,12 +997,10 @@ mod tests {
     fn bool_expression() {
         let source = r#"true; false;"#;
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -1020,12 +1029,10 @@ mod tests {
     fn plus_expression() {
         let source = "4 + 2;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -1054,9 +1061,8 @@ mod tests {
     fn complex_times_expression() {
         let source = "6 * 2 + 3;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
         assert_nodes(
             source,
             &program.unwrap(),
@@ -1093,12 +1099,10 @@ mod tests {
     fn not_expression() {
         let source = "!true;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -1123,12 +1127,10 @@ mod tests {
     fn assignment() {
         let source = "let x = 1;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),
@@ -1153,12 +1155,10 @@ mod tests {
     fn multiple_statements() {
         let source = "let x = 1; let y = 2; let z = x + y;";
 
-        let diagnostics = Diagnostics::new();
-        let tokens = crate::scanner::scan(source, &diagnostics);
-        let program = parse(source, &diagnostics, tokens);
+        let tokens = crate::scanner::scan(source);
+        let program = parse(source, tokens);
 
         assert!(program.is_ok());
-        assert!(diagnostics.is_ok());
         assert_nodes(
             source,
             &program.unwrap(),

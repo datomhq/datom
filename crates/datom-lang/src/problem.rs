@@ -1,5 +1,3 @@
-use std::fmt::Display;
-
 use codespan_reporting::diagnostic::Diagnostic as CodeSpanDiagnostic;
 use codespan_reporting::diagnostic::Label as CodeSpanLabel;
 
@@ -11,6 +9,9 @@ enum ProblemKind {
     UnterminatedString,
     ExpectedToken,
     UnexpectedToken,
+    InvalidNumber,
+    UndefinedVariable,
+    RecursiveType,
 }
 
 impl ProblemKind {
@@ -22,6 +23,10 @@ impl ProblemKind {
             // parser-level issues 1000-1999
             Self::ExpectedToken { .. } => "D1000",
             Self::UnexpectedToken => "D1001",
+            Self::InvalidNumber => "D1002",
+            // typecheck-level issues 2000-2999
+            Self::UndefinedVariable => "D2000",
+            Self::RecursiveType => "D2001",
         }
     }
 
@@ -31,6 +36,9 @@ impl ProblemKind {
             ProblemKind::UnterminatedString => "unterminated string",
             ProblemKind::ExpectedToken => "expected token was not found",
             ProblemKind::UnexpectedToken => "unexpected token",
+            ProblemKind::InvalidNumber => "invalid number literal",
+            ProblemKind::UndefinedVariable => "variable has not been defined in this scope",
+            ProblemKind::RecursiveType => "type references itself recursively",
         }
     }
 }
@@ -85,6 +93,7 @@ pub(crate) struct Problem {
     kind: ProblemKind,
     severity: ProblemSeverity,
     markers: Vec<Marker>,
+    help: Option<String>,
 }
 
 impl Problem {
@@ -96,6 +105,7 @@ impl Problem {
             kind: ProblemKind::UnexpectedCharacter,
             severity: ProblemSeverity::Error,
             markers: vec![marker],
+            help: None,
         }
     }
 
@@ -110,17 +120,32 @@ impl Problem {
             kind: ProblemKind::UnterminatedString,
             severity: ProblemSeverity::Error,
             markers: vec![start_marker, end_marker],
+            help: None,
         }
     }
 
-    pub(crate) fn expected_token(location: SrcSpan, kind: TokenKind) -> Self {
+    pub(crate) fn expected_token(location: SrcSpan, expected: &[TokenKind]) -> Self {
+        let expected = expected
+            .iter()
+            .enumerate()
+            .map(|(idx, kind)| {
+                if idx == expected.len() - 1 {
+                    format!("or '{kind}'")
+                } else {
+                    format!("'{kind}'")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+
         let marker = Marker::primary(location)
-            .with_message(format!("I expected to find a {kind} token here"));
+            .with_message(format!("I expected to find one of {expected} here"));
 
         Self {
             kind: ProblemKind::ExpectedToken,
             severity: ProblemSeverity::Error,
             markers: vec![marker],
+            help: None,
         }
     }
 
@@ -132,6 +157,58 @@ impl Problem {
             kind: ProblemKind::UnexpectedToken,
             severity: ProblemSeverity::Error,
             markers: vec![marker],
+            help: None,
+        }
+    }
+
+    pub(crate) fn invalid_number(location: SrcSpan) -> Self {
+        let marker = Marker::primary(location)
+            .with_message("I couldn't parse this number as a floating point literal".to_string());
+
+        Self {
+            kind: ProblemKind::InvalidNumber,
+            severity: ProblemSeverity::Error,
+            markers: vec![marker],
+            help: Some(
+                "Number literals must only contain digits, decimals, and underscores".to_string(),
+            ),
+        }
+    }
+
+    pub(crate) fn undefined_variable(location: SrcSpan) -> Self {
+        let marker = Marker::primary(location).with_message("This variable".to_string());
+
+        Self {
+            kind: ProblemKind::UndefinedVariable,
+            severity: ProblemSeverity::Error,
+            markers: vec![marker],
+            help: None,
+        }
+    }
+
+    pub(crate) fn recursive_type(location: SrcSpan) -> Self {
+        let marker = Marker::secondary(location).with_message("This type".to_string());
+
+        Self {
+            kind: ProblemKind::RecursiveType,
+            severity: ProblemSeverity::Error,
+            markers: vec![marker],
+            help: None,
+        }
+    }
+
+    pub(crate) fn render(&self, source: &str) -> String {
+        use codespan_reporting::{
+            files::SimpleFile,
+            term::{Config, emit_into_string},
+        };
+
+        let diagnostic: CodeSpanDiagnostic<FileId> = self.to_owned().into();
+        let files = SimpleFile::new("test.datom", source);
+
+        match emit_into_string(&Config::default(), &files, &diagnostic) {
+            Ok(rendered) => rendered,
+            Err(_) => format!("{self:?}"),
         }
     }
 }
@@ -182,39 +259,15 @@ impl From<Problem> for CodeSpanDiagnostic<FileId> {
 
         let labels = value.markers.into_iter().map(Marker::into).collect();
 
-        diagnostic
+        let diagnostic = diagnostic
             .with_code(value.kind.code())
             .with_message(value.kind.message())
-            .with_labels(labels)
-    }
-}
+            .with_labels(labels);
 
-impl Display for Problem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use codespan_reporting::{
-            files::SimpleFile,
-            term::{Config, emit_into_string},
-        };
-
-        let diagnostic: CodeSpanDiagnostic<FileId> = self.to_owned().into();
-        let files = SimpleFile::new("test.datom", "");
-
-        let display = emit_into_string(&Config::default(), &files, &diagnostic)
-            .map_err(|_| std::fmt::Error)?;
-
-        write!(f, "{display}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_a_problem() {
-        let location = SrcSpan::new(10, 1);
-        let problem = Problem::unexpected_character(location);
-        eprintln!("{problem}");
-        panic!("testing");
+        if let Some(note) = value.help {
+            diagnostic.with_note(note)
+        } else {
+            diagnostic
+        }
     }
 }
