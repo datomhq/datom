@@ -3,7 +3,7 @@ use std::iter::Peekable;
 use crate::{
     Collection, Primitive,
     ast::{BinOp, NumberLiteral, UnaryOp, UntypedAssignment, UntypedExpr},
-    problem::{self, Problem, Problems},
+    diagnostic::{self, Diagnostic},
     scanner::{Keyword, Token, TokenKind},
 };
 
@@ -81,35 +81,40 @@ const PRIMARY_KINDS: &[TokenKind] = &[
 
 pub(crate) fn parse(
     source: &str,
-    tokens: impl Iterator<Item = Result<Token, Problem>>,
-) -> problem::Result<Program> {
+    tokens: impl Iterator<Item = Result<Token, Diagnostic>>,
+) -> Result<Program, Vec<Diagnostic>> {
     Parser::new(source, tokens).parse()
 }
 
 struct Parser<'s, T>
 where
-    T: Iterator<Item = Result<Token, Problem>>,
+    T: Iterator<Item = Result<Token, Diagnostic>>,
 {
     source: &'s str,
     tokens: Peekable<T>,
-    problems: Problems,
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl<'s, T> Parser<'s, T>
 where
-    T: Iterator<Item = Result<Token, Problem>>,
+    T: Iterator<Item = Result<Token, Diagnostic>>,
 {
     fn new(source: &'s str, tokens: T) -> Self {
         Self {
             source,
             tokens: tokens.peekable(),
-            problems: Problems::default(),
+            diagnostics: Vec::new(),
         }
     }
 
-    fn parse(mut self) -> problem::Result<Program> {
+    fn parse(mut self) -> Result<Program, Vec<Diagnostic>> {
         let program = self.program();
-        self.problems.result(program)
+
+        if self.diagnostics.is_empty() {
+            Ok(program)
+        } else {
+            Err(self.diagnostics)
+        }
     }
 
     // MARK: - Recursive descent productions
@@ -126,7 +131,7 @@ where
             match self.statement() {
                 Ok(stmt) => statements.push(stmt),
                 Err(problem) => {
-                    self.problems.add(problem);
+                    self.diagnostics.push(problem);
 
                     // discard tokens until we hit Eof or Semicolon
                     while self.tokens.peek().is_some() {
@@ -140,7 +145,7 @@ where
                                     }
                                 }
                                 Err(problem) => {
-                                    self.problems.add(problem);
+                                    self.diagnostics.push(problem);
                                     break;
                                 }
                             }
@@ -153,7 +158,7 @@ where
         Program { statements }
     }
 
-    fn statement(&mut self) -> Result<Statement, Problem> {
+    fn statement(&mut self) -> Result<Statement, Diagnostic> {
         if self.is_next(&[TokenKind::Keyword(Keyword::Type)]) {
             self.advance_unchecked()
                 .expect("type keyword should be advanced");
@@ -170,7 +175,7 @@ where
         }
     }
 
-    fn type_statement(&mut self) -> Result<TypeStatement, Problem> {
+    fn type_statement(&mut self) -> Result<TypeStatement, Diagnostic> {
         let ident = self.expect(TokenKind::Identifier)?;
 
         if self.is_next(&[TokenKind::LeftParen]) {
@@ -220,14 +225,14 @@ where
                 None => None,
             };
 
-            Err(Problem::expected_token(
+            Err(Diagnostic::expected_token(
                 actual.unwrap_or(self.source.len().into()),
                 &[TokenKind::LeftParen],
             ))
         }
     }
 
-    fn type_name(&mut self) -> Result<TypeName, Problem> {
+    fn type_name(&mut self) -> Result<TypeName, Diagnostic> {
         let type_name = self.expect_any(TYPE_NAME_KINDS)?;
 
         if matches!(type_name.kind, TokenKind::Keyword(Keyword::Collection(_))) {
@@ -242,7 +247,7 @@ where
         }
     }
 
-    fn generic(&mut self) -> Result<Generic, Problem> {
+    fn generic(&mut self) -> Result<Generic, Diagnostic> {
         let _left_angle = self.expect(TokenKind::LeftAngle)?;
         let type_name = self.type_name()?;
         let _right_angle = self.expect(TokenKind::RightAngle)?;
@@ -250,7 +255,7 @@ where
         Ok(type_name)
     }
 
-    fn type_constructor(&mut self) -> Result<TypeConstructor, Problem> {
+    fn type_constructor(&mut self) -> Result<TypeConstructor, Diagnostic> {
         let ident = self.expect(TokenKind::Identifier)?;
         let _left_paren = self.expect(TokenKind::LeftParen)?;
         let fields = self.type_fields()?;
@@ -262,7 +267,7 @@ where
         })
     }
 
-    fn type_fields(&mut self) -> Result<TypeFields, Problem> {
+    fn type_fields(&mut self) -> Result<TypeFields, Diagnostic> {
         let mut fields = vec![self.type_field()?];
 
         while self.is_next(&[TokenKind::Comma]) {
@@ -278,7 +283,7 @@ where
         Ok(fields)
     }
 
-    fn type_field(&mut self) -> Result<TypeField, Problem> {
+    fn type_field(&mut self) -> Result<TypeField, Diagnostic> {
         let name = self.expect(TokenKind::Identifier)?;
         let _colon = self.expect(TokenKind::Colon)?;
         let ty = self.type_name()?;
@@ -286,7 +291,7 @@ where
         Ok(TypeField { name, ty })
     }
 
-    fn assignment_statement(&mut self) -> Result<UntypedAssignment, Problem> {
+    fn assignment_statement(&mut self) -> Result<UntypedAssignment, Diagnostic> {
         // the caller has already checked the let keyword comes next
         let let_keyword = self.advance_unchecked()?;
         let ident = self.expect(TokenKind::Identifier)?;
@@ -301,11 +306,11 @@ where
         ))
     }
 
-    fn expr(&mut self) -> Result<UntypedExpr, Problem> {
+    fn expr(&mut self) -> Result<UntypedExpr, Diagnostic> {
         self.term()
     }
 
-    fn term(&mut self) -> Result<UntypedExpr, Problem> {
+    fn term(&mut self) -> Result<UntypedExpr, Diagnostic> {
         let mut expr = self.factor()?;
 
         while self.is_next(&[TokenKind::Minus, TokenKind::Plus]) {
@@ -331,7 +336,7 @@ where
         Ok(expr)
     }
 
-    fn factor(&mut self) -> Result<UntypedExpr, Problem> {
+    fn factor(&mut self) -> Result<UntypedExpr, Diagnostic> {
         let mut expr = self.unary()?;
 
         while self.is_next(&[TokenKind::Star, TokenKind::Slash]) {
@@ -357,7 +362,7 @@ where
         Ok(expr)
     }
 
-    fn unary(&mut self) -> Result<UntypedExpr, Problem> {
+    fn unary(&mut self) -> Result<UntypedExpr, Diagnostic> {
         if self.is_next(&[TokenKind::Bang, TokenKind::Minus]) {
             let operator_token = self.advance_unchecked()?;
             let right = self.unary()?;
@@ -380,7 +385,7 @@ where
         self.primary()
     }
 
-    fn primary(&mut self) -> Result<UntypedExpr, Problem> {
+    fn primary(&mut self) -> Result<UntypedExpr, Diagnostic> {
         let token = self.expect_any(PRIMARY_KINDS)?;
 
         let expr = match token.kind {
@@ -388,7 +393,7 @@ where
                 let value = if let Some(value) = NumberLiteral::parse(token.lexeme(self.source)) {
                     value
                 } else {
-                    return Err(Problem::invalid_number(token.location));
+                    return Err(Diagnostic::invalid_number(token.location));
                 };
 
                 UntypedExpr::Number {
@@ -407,7 +412,7 @@ where
             TokenKind::Identifier => UntypedExpr::Variable {
                 location: token.location,
             },
-            _ => return Err(Problem::unexpected_token(token.location, token.kind)),
+            _ => return Err(Diagnostic::unexpected_token(token.location, token.kind)),
         };
 
         Ok(expr)
@@ -429,12 +434,12 @@ where
 
     /// Advance the iterator, unwrapping the Option and returning the contained Result.
     /// Should only be called after peeking, such as with `is_next`.
-    fn advance_unchecked(&mut self) -> Result<Token, Problem> {
+    fn advance_unchecked(&mut self) -> Result<Token, Diagnostic> {
         self.tokens.next().unwrap()
     }
 
     /// Advance the iterator only if the peeked token matches the specified kind.
-    fn advance_if(&mut self, kind: TokenKind) -> Result<Option<Token>, Problem> {
+    fn advance_if(&mut self, kind: TokenKind) -> Result<Option<Token>, Diagnostic> {
         if self.is_next(&[kind]) {
             Ok(Some(self.advance_unchecked()?))
         } else {
@@ -444,21 +449,24 @@ where
 
     /// Advance the iterator and confirm the received token is of the expected kind. Returns
     /// a ParseError if the token is not the right kind.
-    fn expect(&mut self, kind: TokenKind) -> Result<Token, Problem> {
+    fn expect(&mut self, kind: TokenKind) -> Result<Token, Diagnostic> {
         if let Some(next_token) = self.tokens.next() {
             let next_token = next_token?;
 
             if next_token.kind == kind {
                 Ok(next_token)
             } else {
-                Err(Problem::expected_token(next_token.location, &[kind]))
+                Err(Diagnostic::expected_token(next_token.location, &[kind]))
             }
         } else {
-            Err(Problem::expected_token(self.source.len().into(), &[kind]))
+            Err(Diagnostic::expected_token(
+                self.source.len().into(),
+                &[kind],
+            ))
         }
     }
 
-    fn expect_any(&mut self, kinds: &[TokenKind]) -> Result<Token, Problem> {
+    fn expect_any(&mut self, kinds: &[TokenKind]) -> Result<Token, Diagnostic> {
         if let Some(next_token) = self.tokens.next() {
             let next_token = next_token?;
 
@@ -468,9 +476,9 @@ where
                 }
             }
 
-            Err(Problem::expected_token(next_token.location, kinds))
+            Err(Diagnostic::expected_token(next_token.location, kinds))
         } else {
-            Err(Problem::expected_token(self.source.len().into(), kinds))
+            Err(Diagnostic::expected_token(self.source.len().into(), kinds))
         }
     }
 }

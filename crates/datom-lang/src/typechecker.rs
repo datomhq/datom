@@ -3,8 +3,8 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     Primitive, Type, TypeDetails,
     ast::{BinOp, UntypedExpr},
+    diagnostic::Diagnostic,
     parser::{Program, Statement, TypeConstructor, TypeStatement},
-    problem::Problem,
     src_span::SrcSpan,
 };
 
@@ -57,7 +57,7 @@ impl Types {
     }
 }
 
-pub(crate) fn typecheck(source: &str, program: Program) -> Result<TypedProgram, Problem> {
+pub(crate) fn typecheck(source: &str, program: Program) -> Result<TypedProgram, Diagnostic> {
     let mut types = Types::new();
 
     let mut env = HashMap::new();
@@ -91,7 +91,7 @@ fn infer(
     types: &mut Types,
     env: &HashMap<String, Type>,
     expr: UntypedExpr,
-) -> Result<Type, Problem> {
+) -> Result<Type, Diagnostic> {
     match expr {
         UntypedExpr::Number { .. } => Ok(Type::primitive(Primitive::Number)),
         UntypedExpr::String { .. } => Ok(Type::primitive(Primitive::String)),
@@ -134,7 +134,7 @@ fn infer(
             match env.get(&name.to_string()) {
                 // TODO: avoid a clone here, maybe with an Arc<Type>
                 Some(ty) => Ok(ty.clone()),
-                None => Err(Problem::undefined_variable(location)),
+                None => Err(Diagnostic::undefined_variable(location)),
             }
         }
     }
@@ -142,11 +142,11 @@ fn infer(
 
 type Substitutions = HashMap<String, Type>;
 
-fn unify(location: SrcSpan, a: Type, b: Type) -> Result<Substitutions, Problem> {
+fn unify(location: SrcSpan, a: Type, b: Type) -> Result<Substitutions, Diagnostic> {
     match (&a.details, &b.details) {
         (TypeDetails::Variable(_), _) => {
             if occurs(&a, &b) {
-                Err(Problem::recursive_type(location))
+                Err(Diagnostic::recursive_type(location))
             } else {
                 let mut substitutions = Substitutions::new();
                 substitutions.insert(a.name, b);

@@ -6,13 +6,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::problem::Problem;
+use crate::diagnostic::Diagnostic;
 
 pub(crate) mod ast;
-pub(crate) mod diagnostics;
+pub(crate) mod diagnostic;
 pub(crate) mod error;
 pub(crate) mod parser;
-pub(crate) mod problem;
 pub(crate) mod scanner;
 pub(crate) mod src_span;
 pub(crate) mod typechecker;
@@ -244,7 +243,7 @@ fn write_fields(f: &mut Formatter<'_>, fields: &Fields) -> fmt::Result {
 // The final signature will not return the typechecker::TypedProgram AST; this is just done as a stopgap for now.
 #[allow(private_interfaces)]
 /// Compile the source code into an executable representation.
-pub fn compile(source: &str) -> Result<typechecker::TypedProgram, Vec<Problem>> {
+pub fn compile(source: &str) -> Result<typechecker::TypedProgram, Vec<Diagnostic>> {
     let tokens = scanner::scan(source);
     let program = parser::parse(source, tokens)?;
     typechecker::typecheck(source, program).map_err(|p| vec![p])

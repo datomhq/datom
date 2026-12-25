@@ -1,6 +1,6 @@
 use std::{fmt::Display, iter::Peekable, str::Chars};
 
-use crate::{Collection, Primitive, problem::Problem, src_span::SrcSpan};
+use crate::{Collection, Primitive, diagnostic::Diagnostic, src_span::SrcSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenKind {
@@ -101,7 +101,7 @@ impl Token {
     }
 }
 
-pub(crate) fn scan(source: &str) -> impl Iterator<Item = Result<Token, Problem>> {
+pub(crate) fn scan(source: &str) -> impl Iterator<Item = Result<Token, Diagnostic>> {
     Scanner::new(source)
 }
 
@@ -180,13 +180,13 @@ impl<'s> Scanner<'s> {
         Token::new(kind, start, end)
     }
 
-    fn string(&mut self) -> Result<Token, Problem> {
+    fn string(&mut self) -> Result<Token, Diagnostic> {
         let start = self.offset;
 
         self.advance_while(|c| c != '"');
 
         match self.chars.next() {
-            None => Err(Problem::unterminated_string(
+            None => Err(Diagnostic::unterminated_string(
                 start.into(),
                 self.offset.into(),
             )),
@@ -212,7 +212,7 @@ impl<'s> Scanner<'s> {
 }
 
 impl<'s> Iterator for Scanner<'s> {
-    type Item = Result<Token, Problem>;
+    type Item = Result<Token, Diagnostic>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.state {
@@ -245,7 +245,7 @@ impl<'s> Iterator for Scanner<'s> {
                         _ if char.is_whitespace() => continue,
                         _ => {
                             self.state = ScannerState::Failed;
-                            return Some(Err(Problem::unexpected_character(self.offset.into())));
+                            return Some(Err(Diagnostic::unexpected_character(self.offset.into())));
                         }
                     };
 
@@ -265,10 +265,10 @@ mod tests {
 
     fn assert_tokens(
         source: &str,
-        iter: impl Iterator<Item = Result<Token, Problem>>,
+        iter: impl Iterator<Item = Result<Token, Diagnostic>>,
         expected: &[(TokenKind, &'static str)],
     ) {
-        let actual_tokens = iter.collect::<Vec<Result<Token, Problem>>>();
+        let actual_tokens = iter.collect::<Vec<Result<Token, Diagnostic>>>();
         assert_eq!(actual_tokens.len(), expected.len());
 
         for (actual, expected) in actual_tokens.into_iter().zip(expected.iter()) {
@@ -281,9 +281,9 @@ mod tests {
 
     // This is just for debugging test failures
     #[allow(dead_code)]
-    fn inspect_tokens(source: &str, iter: impl Iterator<Item = Result<Token, Problem>>) {
+    fn inspect_tokens(source: &str, iter: impl Iterator<Item = Result<Token, Diagnostic>>) {
         // eagerly collect items to separate debug logging inside the scanner
-        let tokens = iter.collect::<Vec<Result<Token, Problem>>>();
+        let tokens = iter.collect::<Vec<Result<Token, Diagnostic>>>();
 
         for token in tokens {
             match token {
@@ -498,7 +498,7 @@ mod tests {
         assert!(tokens[2].is_err());
 
         let actual = tokens[2].clone().unwrap_err();
-        let expected = Problem::unexpected_character(SrcSpan::new(9, 10));
+        let expected = Diagnostic::unexpected_character(SrcSpan::new(9, 10));
 
         assert_eq!(actual, expected);
     }
@@ -541,7 +541,7 @@ mod tests {
         assert!(result.as_ref().is_some_and(|r| r.is_err()));
 
         let actual = result.unwrap().unwrap_err();
-        let expected = Problem::unterminated_string(SrcSpan::new(0, 1), SrcSpan::new(5, 6));
+        let expected = Diagnostic::unterminated_string(SrcSpan::new(0, 1), SrcSpan::new(5, 6));
 
         assert_eq!(actual, expected);
     }

@@ -4,7 +4,7 @@ use codespan_reporting::diagnostic::Label as CodeSpanLabel;
 use crate::{scanner::TokenKind, src_span::SrcSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProblemKind {
+enum DiagnosticKind {
     UnexpectedCharacter,
     UnterminatedString,
     ExpectedToken,
@@ -14,7 +14,7 @@ enum ProblemKind {
     RecursiveType,
 }
 
-impl ProblemKind {
+impl DiagnosticKind {
     fn code(&self) -> &'static str {
         match self {
             // syntax-level issues 0000-0999
@@ -32,13 +32,13 @@ impl ProblemKind {
 
     fn message(&self) -> &'static str {
         match self {
-            ProblemKind::UnexpectedCharacter => "unexpected character",
-            ProblemKind::UnterminatedString => "unterminated string",
-            ProblemKind::ExpectedToken => "expected token was not found",
-            ProblemKind::UnexpectedToken => "unexpected token",
-            ProblemKind::InvalidNumber => "invalid number literal",
-            ProblemKind::UndefinedVariable => "variable has not been defined in this scope",
-            ProblemKind::RecursiveType => "type references itself recursively",
+            DiagnosticKind::UnexpectedCharacter => "unexpected character",
+            DiagnosticKind::UnterminatedString => "unterminated string",
+            DiagnosticKind::ExpectedToken => "expected token was not found",
+            DiagnosticKind::UnexpectedToken => "unexpected token",
+            DiagnosticKind::InvalidNumber => "invalid number literal",
+            DiagnosticKind::UndefinedVariable => "variable has not been defined in this scope",
+            DiagnosticKind::RecursiveType => "type references itself recursively",
         }
     }
 }
@@ -82,28 +82,28 @@ impl Marker {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProblemSeverity {
+enum DiagnosticSeverity {
     Error,
     Warn,
     Info,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Problem {
-    kind: ProblemKind,
-    severity: ProblemSeverity,
+pub(crate) struct Diagnostic {
+    kind: DiagnosticKind,
+    severity: DiagnosticSeverity,
     markers: Vec<Marker>,
     help: Option<String>,
 }
 
-impl Problem {
+impl Diagnostic {
     pub(crate) fn unexpected_character(location: SrcSpan) -> Self {
         let marker =
             Marker::primary(location).with_message("I didn't expect to see this character");
 
         Self {
-            kind: ProblemKind::UnexpectedCharacter,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::UnexpectedCharacter,
+            severity: DiagnosticSeverity::Error,
             markers: vec![marker],
             help: None,
         }
@@ -117,8 +117,8 @@ impl Problem {
             .with_message("I reached the end of the file here looking for the end of the string");
 
         Self {
-            kind: ProblemKind::UnterminatedString,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::UnterminatedString,
+            severity: DiagnosticSeverity::Error,
             markers: vec![start_marker, end_marker],
             help: None,
         }
@@ -142,8 +142,8 @@ impl Problem {
             .with_message(format!("I expected to find one of {expected} here"));
 
         Self {
-            kind: ProblemKind::ExpectedToken,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::ExpectedToken,
+            severity: DiagnosticSeverity::Error,
             markers: vec![marker],
             help: None,
         }
@@ -154,8 +154,8 @@ impl Problem {
             .with_message(format!("I didn't expect to find a {kind} token here"));
 
         Self {
-            kind: ProblemKind::UnexpectedToken,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::UnexpectedToken,
+            severity: DiagnosticSeverity::Error,
             markers: vec![marker],
             help: None,
         }
@@ -166,8 +166,8 @@ impl Problem {
             .with_message("I couldn't parse this number as a floating point literal".to_string());
 
         Self {
-            kind: ProblemKind::InvalidNumber,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::InvalidNumber,
+            severity: DiagnosticSeverity::Error,
             markers: vec![marker],
             help: Some(
                 "Number literals must only contain digits, decimals, and underscores".to_string(),
@@ -179,8 +179,8 @@ impl Problem {
         let marker = Marker::primary(location).with_message("This variable".to_string());
 
         Self {
-            kind: ProblemKind::UndefinedVariable,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::UndefinedVariable,
+            severity: DiagnosticSeverity::Error,
             markers: vec![marker],
             help: None,
         }
@@ -190,8 +190,8 @@ impl Problem {
         let marker = Marker::secondary(location).with_message("This type".to_string());
 
         Self {
-            kind: ProblemKind::RecursiveType,
-            severity: ProblemSeverity::Error,
+            kind: DiagnosticKind::RecursiveType,
+            severity: DiagnosticSeverity::Error,
             markers: vec![marker],
             help: None,
         }
@@ -213,25 +213,6 @@ impl Problem {
     }
 }
 
-pub(crate) type Result<T> = std::result::Result<T, Vec<Problem>>;
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Problems(Vec<Problem>);
-
-impl Problems {
-    pub(crate) fn add(&mut self, problem: Problem) {
-        self.0.push(problem);
-    }
-
-    pub(crate) fn result<T>(self, ok: T) -> Result<T> {
-        if self.0.is_empty() {
-            Ok(ok)
-        } else {
-            Err(self.0)
-        }
-    }
-}
-
 type FileId = ();
 
 impl From<Marker> for CodeSpanLabel<FileId> {
@@ -249,12 +230,12 @@ impl From<Marker> for CodeSpanLabel<FileId> {
     }
 }
 
-impl From<Problem> for CodeSpanDiagnostic<FileId> {
-    fn from(value: Problem) -> Self {
+impl From<Diagnostic> for CodeSpanDiagnostic<FileId> {
+    fn from(value: Diagnostic) -> Self {
         let diagnostic = match value.severity {
-            ProblemSeverity::Error => CodeSpanDiagnostic::error(),
-            ProblemSeverity::Warn => CodeSpanDiagnostic::warning(),
-            ProblemSeverity::Info => CodeSpanDiagnostic::note(),
+            DiagnosticSeverity::Error => CodeSpanDiagnostic::error(),
+            DiagnosticSeverity::Warn => CodeSpanDiagnostic::warning(),
+            DiagnosticSeverity::Info => CodeSpanDiagnostic::note(),
         };
 
         let labels = value.markers.into_iter().map(Marker::into).collect();
